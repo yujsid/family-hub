@@ -47,6 +47,7 @@
   const TAB_SESSION_KEY = "family-hub-tab";
   const SETTINGS_UNLOCK_SESSION_KEY = "family-hub-settings-unlocked";
   const ALLOWANCE_MEMBERS = PEOPLE_MEMBERS.filter((m) => m.role === "딸" || m.role === "아들");
+  const ALLOWANCE_CYCLE = { sua: "month", sumin: "week" };
 
   const DEFAULT_CATEGORIES = [
     { id: "tidy", name: "정리하기", emoji: "📦" },
@@ -177,6 +178,8 @@
     calView: "month",
     cursor: startOfDay(new Date()),
     selected: startOfDay(new Date()),
+    stampMonthCursor: startOfDay(new Date()),
+    stampWeekCursor: startOfDay(new Date()),
     memberFilter: Object.fromEntries(CALENDAR_MEMBERS.map((m) => [m.id, true])),
     todoFutureExtra: 0,
     typeFilter: { schedule: true, todo: true, stamp: true },
@@ -446,6 +449,16 @@
   function startOfWeek(d) {
     const x = startOfDay(d);
     return addDays(x, -x.getDay());
+  }
+
+  function startOfMondayWeek(d) {
+    const x = startOfDay(d);
+    return addDays(x, -((x.getDay() + 6) % 7));
+  }
+
+  function normalizeYmd(s) {
+    if (!s || typeof s !== "string") return "";
+    return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : ymd(parseYmd(s));
   }
 
   function sameDay(a, b) {
@@ -2198,14 +2211,15 @@
     ensureSchoolLunches(state.cursor);
   }
 
-  function stampsInMonth(memberId, year, month) {
+  function stampsInRange(memberId, startYmd, endYmd) {
     return state.stamps.filter((s) => {
-      const d = parseYmd(s.date);
-      return s.memberId === memberId && d.getFullYear() === year && d.getMonth() === month;
+      if (s.memberId !== memberId) return false;
+      const day = normalizeYmd(s.date);
+      return Boolean(day) && day >= startYmd && day <= endYmd;
     });
   }
 
-  function completedTodosInMonth(memberId, year, month) {
+  function completedTodosInRange(memberId, startYmd, endYmd) {
     let count = 0;
     state.events.forEach((ev) => {
       if (ev.kind !== "todo" || !ev.doneDates) return;
@@ -2215,20 +2229,68 @@
         if (!occursOn(ev, dueDate)) return;
         const occ = getOccurrence(ev, dueDate);
         if (occ.memberId !== memberId) return;
-        const doneOn = parseYmd(completionYmd(ev, due));
-        if (doneOn.getFullYear() === year && doneOn.getMonth() === month) count += 1;
+        const doneOn = normalizeYmd(completionYmd(ev, due));
+        if (doneOn && doneOn >= startYmd && doneOn <= endYmd) count += 1;
       });
     });
     return count;
   }
 
+  function allowanceWeekLabel(start, end) {
+    const thisYear = new Date().getFullYear();
+    const sYear = start.getFullYear();
+    const eYear = end.getFullYear();
+    if (sYear !== eYear) {
+      return `${sYear}.${start.getMonth() + 1}/${start.getDate()}(월) ~ ${eYear}.${end.getMonth() + 1}/${end.getDate()}(일)`;
+    }
+    const prefix = sYear !== thisYear ? `${sYear}년 ` : "";
+    return `${prefix}${start.getMonth() + 1}/${start.getDate()}(월) ~ ${end.getMonth() + 1}/${end.getDate()}(일)`;
+  }
+
+  function allowancePeriodFor(memberId) {
+    const cycle = ALLOWANCE_CYCLE[memberId] || "month";
+    const today = startOfDay(new Date());
+    if (cycle === "week") {
+      const start = startOfMondayWeek(state.stampWeekCursor);
+      const end = addDays(start, 6);
+      const isCurrent = sameDay(start, startOfMondayWeek(today));
+      return {
+        cycle: "week",
+        startYmd: ymd(start),
+        endYmd: ymd(end),
+        label: allowanceWeekLabel(start, end),
+        badge: "주 단위 · 월~일",
+        todayLabel: "이번 주",
+        prevLabel: "이전 주",
+        nextLabel: "다음 주",
+        summaryPrefix: isCurrent ? "이번 주" : "선택한 주",
+        isCurrent,
+      };
+    }
+    const cursor = state.stampMonthCursor;
+    const year = cursor.getFullYear();
+    const month = cursor.getMonth();
+    const start = new Date(year, month, 1);
+    const end = new Date(year, month + 1, 0);
+    const isCurrent = year === today.getFullYear() && month === today.getMonth();
+    return {
+      cycle: "month",
+      startYmd: ymd(start),
+      endYmd: ymd(end),
+      label: monthLabel(cursor),
+      badge: "월 단위",
+      todayLabel: "이번 달",
+      prevLabel: "이전 달",
+      nextLabel: "다음 달",
+      summaryPrefix: isCurrent ? "이번 달" : "선택한 달",
+      isCurrent,
+    };
+  }
+
   function renderStampBoard() {
-    const d = state.cursor;
-    const year = d.getFullYear();
-    const month = d.getMonth();
-    $("#stamp-month-title").textContent = monthLabel(d);
     replaceHtml($("#stamp-board"), ALLOWANCE_MEMBERS.map((m) => {
-      const list = stampsInMonth(m.id, year, month);
+      const period = allowancePeriodFor(m.id);
+      const list = stampsInRange(m.id, period.startYmd, period.endYmd);
       const cats = state.categories.map((c) => {
         const n = list.filter((s) => s.categoryId === c.id).length;
         const won = n * (state.rates[c.id] || 0);
@@ -2238,13 +2300,24 @@
           <small>${won.toLocaleString()}원</small>
         </button>`;
       }).join("");
-      const todoCount = completedTodosInMonth(m.id, year, month);
+      const todoCount = completedTodosInRange(m.id, period.startYmd, period.endYmd);
       const todoWon = todoCount * (state.todoRate || 0);
       const stampTotal = list.reduce((sum, s) => sum + (state.rates[s.categoryId] || 0), 0);
       const total = stampTotal + todoWon;
-      return `<article class="member-card">
-        <h3><span class="dot" style="background:${m.color}"></span> ${m.name} (${m.role})</h3>
-        <p class="hint">이번 달 예상 용돈 <strong>${total.toLocaleString()}원</strong></p>
+      return `<article class="member-card" data-allowance-cycle="${period.cycle}">
+        <div class="member-card-head">
+          <div class="member-card-title">
+            <h3><span class="dot" style="background:${m.color}"></span> ${m.name} (${m.role})</h3>
+            <span class="allowance-cycle-badge">${period.badge}</span>
+          </div>
+          <div class="stamp-period-nav" role="group" aria-label="${m.name} 용돈 기간 이동">
+            <button type="button" class="stamp-nav-btn" data-stamp-nav="${period.cycle}" data-dir="-1" aria-label="${period.prevLabel}">‹</button>
+            <span class="stamp-period-label">${period.label}</span>
+            <button type="button" class="stamp-nav-btn" data-stamp-nav="${period.cycle}" data-dir="1" aria-label="${period.nextLabel}">›</button>
+            <button type="button" class="ghost stamp-today-btn${period.isCurrent ? " is-current" : ""}" data-stamp-today="${period.cycle}">${period.todayLabel}</button>
+          </div>
+        </div>
+        <p class="hint allowance-summary">${period.summaryPrefix} 예상 용돈 <strong>${total.toLocaleString()}원</strong></p>
         <div class="stamp-cats">
           ${cats}
           <div class="stamp-btn is-todo-rate" title="완료한 할 일">
@@ -3537,7 +3610,7 @@
         <label>할 일 1개 완료 시 용돈
           <input type="number" id="todo-rate-input" name="todoRate" min="0" step="50" value="${state.todoRate || 0}" />
         </label>
-        <p class="hint">유수아·유수민이 할 일을 완료하면, 체크한 날의 달에 개수 × 이 금액이 용돈에 더해집니다. 10월 29일 할일을 11월 2일에 끝내면 11월 용돈입니다.</p>
+        <p class="hint">할 일을 완료하면 체크한 날짜가 속한 기간(유수아: 월 단위, 유수민: 주 단위 월~일)의 용돈에 개수 × 이 금액이 더해집니다.</p>
       </div>
       <div class="cat-edit-head"><span>이모지</span><span>항목 이름</span><span>금액</span><span></span></div>
       ${rows || `<p class="hint">항목이 없습니다. 아래에서 추가해 주세요.</p>`}
@@ -6540,14 +6613,6 @@
     on("#add-stamp-btn", "click", () => stampForm());
     on("#add-post-btn", "click", () => postForm(false));
     on("#ask-gemini-btn", "click", () => postForm(true));
-    on("#stamp-prev", "click", () => {
-      state.cursor.setMonth(state.cursor.getMonth() - 1);
-      render();
-    });
-    on("#stamp-next", "click", () => {
-      state.cursor.setMonth(state.cursor.getMonth() + 1);
-      render();
-    });
     on("#todo-today-btn", "click", () => {
       state.cursor = startOfDay(new Date());
       state.selected = state.cursor;
@@ -6891,6 +6956,33 @@
         }
         return;
       }
+      const stampNav = e.target.closest("[data-stamp-nav]");
+      if (stampNav) {
+        const dir = Number(stampNav.dataset.dir) || 0;
+        if (stampNav.dataset.stampNav === "week") {
+          state.stampWeekCursor = addDays(state.stampWeekCursor, dir * 7);
+        } else {
+          state.stampMonthCursor = new Date(
+            state.stampMonthCursor.getFullYear(),
+            state.stampMonthCursor.getMonth() + dir,
+            1
+          );
+        }
+        renderStampBoard();
+        return;
+      }
+
+      const stampToday = e.target.closest("[data-stamp-today]");
+      if (stampToday) {
+        if (stampToday.dataset.stampToday === "week") {
+          state.stampWeekCursor = startOfDay(new Date());
+        } else {
+          state.stampMonthCursor = startOfDay(new Date());
+        }
+        renderStampBoard();
+        return;
+      }
+
       const quick = e.target.closest("[data-quick-stamp]");
       if (quick) stampForm(quick.dataset.quickStamp, quick.dataset.cat);
 
