@@ -46,6 +46,7 @@
   const STARTED_SESSION_KEY = "family-hub-started";
   const TAB_SESSION_KEY = "family-hub-tab";
   const SETTINGS_UNLOCK_SESSION_KEY = "family-hub-settings-unlocked";
+  const ADMIN_SESSION_KEY = "family-hub-admin";
   const ALLOWANCE_MEMBERS = PEOPLE_MEMBERS.filter((m) => m.role === "딸" || m.role === "아들");
   const ALLOWANCE_CYCLE = { sua: "month", sumin: "week" };
 
@@ -322,12 +323,33 @@
     saving: false,
     applyingRemote: false,
     gcalSyncing: false,
+    isAdmin: readAdminMode(),
     settingsUnlocked: readSettingsUnlocked(),
   };
 
+  function readAdminMode() {
+    try {
+      return sessionStorage.getItem(ADMIN_SESSION_KEY) === "1";
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function setAdminMode(on) {
+    const active = Boolean(on);
+    state.isAdmin = active;
+    try {
+      if (active) sessionStorage.setItem(ADMIN_SESSION_KEY, "1");
+      else sessionStorage.removeItem(ADMIN_SESSION_KEY);
+    } catch (_) {
+      /* ignore */
+    }
+    if (active) setSettingsUnlocked();
+  }
+
   function readSettingsUnlocked() {
     try {
-      return sessionStorage.getItem(SETTINGS_UNLOCK_SESSION_KEY) === "1";
+      return sessionStorage.getItem(SETTINGS_UNLOCK_SESSION_KEY) === "1" || readAdminMode();
     } catch (_) {
       return false;
     }
@@ -6377,13 +6399,16 @@
         <label>메모 (기타일 때 유용) <input name="note" placeholder="예: 장보기 도와줌" /></label>
         <div class="modal-actions">
           <button type="button" id="cancel-modal">취소</button>
-          <button class="primary" type="button" id="save-stamp">비밀번호 입력 후 찍기</button>
+          <button class="primary" type="button" id="save-stamp">${state.isAdmin ? "도장 찍기" : "비밀번호 입력 후 찍기"}</button>
         </div>
       </form>
     `);
   }
 
-  function askPin(title = "비밀번호") {
+  function askPin(title = "비밀번호", opts = {}) {
+    if (state.isAdmin && !opts.force) {
+      return Promise.resolve(true);
+    }
     return new Promise((resolve) => {
       state.pinBuffer = "";
       state.pinResolve = resolve;
@@ -6568,7 +6593,8 @@
     }, 220);
   }
 
-  function startFromSplash() {
+  function startFromSplash(opts = {}) {
+    setAdminMode(Boolean(opts.admin));
     try {
       sessionStorage.setItem(STARTED_SESSION_KEY, "1");
     } catch (_) {
@@ -6578,6 +6604,13 @@
     if (splash) splash.classList.add("is-leaving");
     setTimeout(() => document.documentElement.classList.add("started"), 450);
     goToTab("home");
+    if (opts.admin) toast("관리자로 접속했습니다.");
+  }
+
+  async function startAsAdminFromSplash() {
+    const ok = await askPin("관리자로 시작하기", { force: true });
+    if (!ok) return;
+    startFromSplash({ admin: true });
   }
 
   function bind() {
@@ -6824,6 +6857,10 @@
       if (e.target.closest("[data-drawer-open]")) openDrawer();
       if (e.target.closest("[data-drawer-close]")) closeDrawer();
       if (e.target.closest("#splash-start")) startFromSplash();
+      if (e.target.closest("#splash-admin-start")) {
+        await startAsAdminFromSplash();
+        return;
+      }
       if (e.target.id === "save-pet-weight") {
         const form = document.getElementById("pet-weight-form");
         if (form) savePetWeightFromForm(form);

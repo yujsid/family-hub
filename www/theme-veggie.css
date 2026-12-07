@@ -153,6 +153,12 @@ button.primary {
   color: #2f3d2a;
   text-shadow: 0 1px 10px rgba(255, 255, 255, 0.95);
 }
+.splash-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
 .splash-start {
   padding: 14px 46px;
   border: 2px solid var(--leaf);
@@ -163,6 +169,25 @@ button.primary {
   font-size: 20px;
   box-shadow: 0 10px 24px rgba(40, 70, 30, 0.25);
   animation: splashPulse 2.4s ease-in-out infinite;
+}
+.splash-admin-link {
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  color: #2f3d2a;
+  font-size: 13px;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-shadow: 0 1px 8px rgba(255, 255, 255, 0.95);
+  opacity: 0.9;
+  cursor: pointer;
+}
+.splash-admin-link:hover,
+.splash-admin-link:active {
+  opacity: 1;
 }
 @keyframes splashPulse {
   0%, 100% { transform: translateY(0); }
