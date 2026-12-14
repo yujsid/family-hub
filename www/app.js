@@ -1173,6 +1173,20 @@
     }
   }
 
+  async function flushSaveNow() {
+    clearTimeout(saveTimer);
+    if (!familyRef) return;
+    if (state.saving) {
+      saveQueued = true;
+      const deadline = Date.now() + 4000;
+      while (state.saving && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 60));
+      }
+      return;
+    }
+    await flushSave();
+  }
+
   function saveQuietFromGcal() {
     gcalQuietGen = gcalSaveGen + 1;
     gcalHoldSyncing = true;
@@ -2413,6 +2427,7 @@
             ? `<div class="talk-comment talk-comment-gemini" style="--member:${GEMINI_AUTHOR.color}">
                 <div class="talk-meta"><span class="dot" style="background:${GEMINI_AUTHOR.color}"></span><strong>Gemini</strong></div>
                 <p class="hint talk-gemini-pending">대답을 준비하고 있어요.</p>
+                ${geminiBusy.has(post.id) ? "" : `<button class="primary tiny" type="button" data-gemini-retry="${esc(post.id)}">다시 물어보기</button>`}
               </div>`
             : post.askGemini && post.geminiStatus === "error"
               ? `<div class="talk-comment talk-comment-gemini" style="--member:${GEMINI_AUTHOR.color}">
@@ -2940,16 +2955,22 @@
 
   async function talkImageInline(img) {
     let blob;
-    if (img.url) {
+    const cachedUrl = img.id ? talkImageUrls.get(img.id) : "";
+    if (cachedUrl) {
+      const res = await fetch(cachedUrl);
+      if (res.ok) blob = await res.blob();
+    }
+    if (!blob && img.url) {
       const res = await fetch(img.url);
       if (!res.ok) throw new Error("image");
       blob = await res.blob();
-    } else {
+    } else if (!blob && img.id) {
       const snap = await talkImageDoc(img.id).get();
       const field = snap.data()?.data;
       if (!field || !field.toUint8Array) throw new Error("image");
       blob = new Blob([field.toUint8Array()], { type: snap.data().contentType || "image/jpeg" });
     }
+    if (!blob) throw new Error("image");
     if (/gif/i.test(blob.type)) blob = await talkGifStill(blob);
     const data = await new Promise((resolve, reject) => {
       const reader = new FileReader();
@@ -3026,7 +3047,7 @@
     state.tab = "talk";
     render();
     toast(askGemini ? "질문을 올렸습니다." : "글을 올렸습니다.");
-    if (askGemini) replyAsGemini(post.id);
+    if (askGemini) replyAsGemini(post.id, "post");
   }
 
   function saveCommentFromForm(form) {
@@ -3051,7 +3072,18 @@
     if (post.askGemini) replyAsGemini(post.id, "comment");
   }
 
-  let geminiModelPromise = null;
+  const GEMINI_SYSTEM_INSTRUCTION =
+    "너는 채소가족허브 대화방에 댓글로 답하는 Gemini야. 가족은 유재상(아빠), 윤신정(엄마), 유수아(딸), 유수민(아들)이고, 반려동물은 피넛(크레스티드 게코)과 실버(실버 토이푸들)이야. 한국어로 다정하고 짧게 답해. 댓글이니 몇 문단을 넘기지 마. 처음 질문과 이어진 댓글을 모두 읽고, 마지막 가족 말에 답해. 사진이 함께 오면 그 사진을 직접 보고 답해. 사진에 보이지 않는 사실은 만들지 마. 날씨를 물으면 메시지에 적힌 예보만 사용하고, 예보에 없는 수치나 날짜는 만들지 마. 예보가 없으면 아직 이 기기의 예보를 모른다고 말해. 답은 문장을 끝까지 마무리해.";
+
+  const GEMINI_MODEL_CANDIDATES = [
+    { model: "gemini-3.5-flash-lite", thinkingLevel: "LOW", maxOutputTokens: 4096, timeoutMs: 22000 },
+    { model: "gemini-4-hydrogen", thinkingLevel: "LOW", maxOutputTokens: 8192, timeoutMs: 28000 },
+    { model: "gemini-3.8-flash", thinkingLevel: "LOW", maxOutputTokens: 8192, timeoutMs: 28000 },
+  ];
+
+  let geminiSdkPromise = null;
+  const geminiModels = new Map();
+  const geminiBrokenModels = new Set();
   const geminiBusy = new Set();
   const geminiFollowUp = new Set();
 
@@ -3068,61 +3100,147 @@
     return `가족 지역: ${region.label}\n예보 출처: ${state.weatherMeta.source || "알 수 없음"}\n${lines.join("\n")}`;
   }
 
+  async function ensureWeatherQuick() {
+    if (Object.keys(state.weatherByDate || {}).length) return;
+    await Promise.race([
+      ensureWeather().catch(() => {}),
+      new Promise((resolve) => setTimeout(resolve, 2500)),
+    ]);
+  }
+
+  function withTimeout(promise, ms, label = "timeout") {
+    let timer;
+    return Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(label)), ms);
+      }),
+    ]).finally(() => clearTimeout(timer));
+  }
+
   function geminiErrorMessage(err) {
     const raw = String(err?.message || err || "");
-    if (/permission|PERMISSION_DENIED|API has not been used|blocked|unregistered/i.test(raw)) {
-      return "Firebase에서 Gemini 사용 설정이 아직 끝나지 않았어요.";
+    if (/permission|PERMISSION_DENIED|API has not been used|unregistered|API key not valid/i.test(raw)) {
+      return "Firebase에서 Gemini 사용 설정을 확인해 주세요.";
+    }
+    if (/safety|PROHIBITED|BLOCKLIST|RECITATION/i.test(raw)) {
+      return "답변하기 어려운 내용이에요. 질문을 조금 바꿔 물어봐 주세요.";
+    }
+    if (/429|RESOURCE_EXHAUSTED|quota|rate limit/i.test(raw)) {
+      return "지금 AI 요청이 많아 잠시 쉬고 있어요. 1분쯤 뒤 다시 물어봐 주세요.";
+    }
+    if (/timeout|Deadline|aborted/i.test(raw)) {
+      return "응답 시간이 길어져 멈췄어요. 다시 물어보기 버튼을 눌러 주세요.";
+    }
+    if (/Failed to fetch|NetworkError|network|offline|ERR_INTERNET/i.test(raw)) {
+      return "인터넷 연결이 불안정해요. 연결을 확인한 뒤 다시 물어봐 주세요.";
     }
     if (/not found|404/i.test(raw) && /model/i.test(raw)) {
-      return "Gemini 모델을 찾지 못했어요.";
+      return "사용 가능한 Gemini 모델을 찾지 못했어요.";
     }
     return "Gemini 대답을 받지 못했어요. 잠시 후 다시 물어봐 주세요.";
   }
 
-  function geminiModel() {
-    if (!geminiModelPromise) {
-      geminiModelPromise = (async () => {
+  function geminiSdk() {
+    if (!geminiSdkPromise) {
+      geminiSdkPromise = (async () => {
         const appMod = await import("https://www.gstatic.com/firebasejs/12.11.0/firebase-app.js");
         const aiMod = await import("https://www.gstatic.com/firebasejs/12.11.0/firebase-ai.js");
-        const firebaseApp = appMod.initializeApp(window.FAMILY_HUB_FIREBASE, "family-hub-ai");
+        const existing = appMod.getApps().find((a) => a.name === "family-hub-ai");
+        const firebaseApp = existing || appMod.initializeApp(window.FAMILY_HUB_FIREBASE, "family-hub-ai");
         const ai = aiMod.getAI(firebaseApp, { backend: new aiMod.GoogleAIBackend() });
-        return aiMod.getGenerativeModel(ai, {
-          model: "gemini-3.5-flash",
-          systemInstruction:
-            "너는 채소가족허브 대화방에 댓글로 답하는 Gemini야. 가족은 유재상(아빠), 윤신정(엄마), 유수아(딸), 유수민(아들)이고, 반려동물은 피넛(크레스티드 게코)과 실버(실버 토이푸들)이야. 한국어로 다정하고 짧게 답해. 댓글이니 몇 문단을 넘기지 마. 처음 질문과 이어진 댓글을 모두 읽고, 마지막 가족 말에 답해. 사진이 함께 오면 그 사진을 직접 보고 답해. 사진에 보이지 않는 사실은 만들지 마. 날씨를 물으면 메시지에 적힌 예보만 사용하고, 예보에 없는 수치나 날짜는 만들지 마. 예보가 없으면 아직 이 기기의 예보를 모른다고 말해. 답은 문장을 끝까지 마무리해.",
-          generationConfig: {
-            maxOutputTokens: 4096,
-            temperature: 0.7,
-            thinkingConfig: { thinkingLevel: aiMod.ThinkingLevel.LOW },
-          },
-        });
+        return { aiMod, ai };
       })().catch((err) => {
-        geminiModelPromise = null;
+        geminiSdkPromise = null;
         throw err;
       });
     }
-    return geminiModelPromise;
+    return geminiSdkPromise;
   }
 
-  async function generateGeminiText(model, prompt, images) {
+  async function getGeminiModel(spec) {
+    if (geminiModels.has(spec.model)) return geminiModels.get(spec.model);
+    const { aiMod, ai } = await geminiSdk();
+    const level = aiMod.ThinkingLevel?.[spec.thinkingLevel] || spec.thinkingLevel;
+    const model = aiMod.getGenerativeModel(ai, {
+      model: spec.model,
+      systemInstruction: GEMINI_SYSTEM_INSTRUCTION,
+      generationConfig: {
+        maxOutputTokens: spec.maxOutputTokens,
+        thinkingConfig: { thinkingLevel: level },
+      },
+    });
+    geminiModels.set(spec.model, model);
+    return model;
+  }
+
+  function extractGeminiText(result) {
+    const resp = result?.response;
+    const blockReason = resp?.promptFeedback?.blockReason;
+    if (blockReason) throw new Error(`safety:${blockReason}`);
+    let text = "";
+    try {
+      text = String(resp?.text?.() || "").trim();
+    } catch (err) {
+      const finishReason = resp?.candidates?.[0]?.finishReason;
+      if (/SAFETY|RECITATION|PROHIBITED|BLOCKLIST/i.test(String(finishReason || err?.message || ""))) {
+        throw new Error(`safety:${finishReason || "blocked"}`);
+      }
+      throw err;
+    }
+    if (text) return text;
+    const finishReason = resp?.candidates?.[0]?.finishReason;
+    if (/SAFETY|RECITATION|PROHIBITED|BLOCKLIST/i.test(String(finishReason || ""))) {
+      throw new Error(`safety:${finishReason}`);
+    }
+    return "";
+  }
+
+  async function generateGeminiText(prompt, images) {
     const parts = [{ text: prompt }];
     for (const img of Array.isArray(images) ? images : []) {
-      if (img && img.url) parts.push(await talkImageInline(img));
+      if (img && (img.url || img.id)) {
+        try {
+          parts.push(await talkImageInline(img));
+        } catch (imgErr) {
+          console.warn("[Gemini] image load skipped:", imgErr);
+        }
+      }
     }
     const payload = parts.length > 1 ? parts : prompt;
+    const candidates = GEMINI_MODEL_CANDIDATES.filter((c) => !geminiBrokenModels.has(c.model));
+    const list = candidates.length ? candidates : GEMINI_MODEL_CANDIDATES;
     let lastErr = new Error("empty");
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        const result = await model.generateContent(payload);
-        const text = String(result?.response?.text?.() || "").trim();
-        if (text) return text;
-        lastErr = new Error("empty");
-      } catch (err) {
-        lastErr = err;
-        const raw = String(err?.message || err);
-        if (attempt === 1 || !/503|500|Deadline|high demand/i.test(raw)) throw err;
-        await new Promise((resolve) => setTimeout(resolve, 1200));
+
+    for (let pass = 0; pass < 2; pass++) {
+      let hadTransient = false;
+      for (const spec of list) {
+        try {
+          const model = await getGeminiModel(spec);
+          const result = await withTimeout(model.generateContent(payload), spec.timeoutMs, "timeout");
+          const text = extractGeminiText(result);
+          if (text) return text;
+          lastErr = new Error("empty");
+          hadTransient = true;
+        } catch (err) {
+          lastErr = err;
+          const raw = String(err?.message || err || "");
+          console.warn(`[Gemini] ${spec.model} failed:`, raw);
+          if (/permission|PERMISSION_DENIED|API has not been used|unregistered|API key not valid|safety:/i.test(raw)) {
+            throw err;
+          }
+          if (/not found|404|INVALID_ARGUMENT/i.test(raw) && /model|thinking/i.test(raw)) {
+            geminiBrokenModels.add(spec.model);
+            geminiModels.delete(spec.model);
+            continue;
+          }
+          if (/503|500|429|RESOURCE_EXHAUSTED|Deadline|timeout|high demand|empty|Failed to fetch|network/i.test(raw)) {
+            hadTransient = true;
+          }
+        }
       }
+      if (!hadTransient || pass === 1) break;
+      await new Promise((resolve) => setTimeout(resolve, 1200));
     }
     throw lastErr;
   }
@@ -3176,67 +3294,92 @@
   }
 
   function scheduleGeminiFollowUps() {
+    const now = Date.now();
     state.posts.forEach((post) => {
+      if (!post.askGemini || post.geminiStatus === "error") return;
+      if (geminiBusy.has(post.id)) return;
       const comments = Array.isArray(post.comments) ? post.comments : [];
       const last = comments[comments.length - 1];
-      if (!post.askGemini || !last || last.memberId === "gemini") return;
-      if (geminiBusy.has(post.id)) return;
+      if (last && last.memberId === "gemini") return;
+      const claimAt = Number(post.geminiClaimAt || 0);
+      if (post.geminiStatus === "pending" && claimAt && now - claimAt < 45000) return;
       replyAsGemini(post.id);
     });
   }
 
-  async function claimGeminiTurn(postId) {
+  async function claimGeminiTurn(postId, reason) {
     const local = state.posts.find((p) => p.id === postId);
     if (!local || !local.askGemini) return false;
     const localComments = Array.isArray(local.comments) ? local.comments : [];
     const lastLocal = localComments[localComments.length - 1];
     if (lastLocal && lastLocal.memberId === "gemini") return false;
-    if (!familyRef || !db) return true;
+    const isUserInitiated = reason === "post" || reason === "comment" || reason === "retry";
     const claim = uid();
     const now = Date.now();
-    try {
-      const won = await db.runTransaction(async (tx) => {
-        const snap = await tx.get(familyRef);
-        if (!snap.exists) return true;
-        const posts = Array.isArray(snap.data().posts) ? snap.data().posts : [];
-        const idx = posts.findIndex((p) => p.id === postId);
-        if (idx < 0) return true;
-        const remote = posts[idx];
-        const remoteComments = Array.isArray(remote.comments) ? remote.comments : [];
-        const useLocal = localComments.length >= remoteComments.length;
-        const merged = useLocal ? localComments : remoteComments;
-        const mergedLast = merged[merged.length - 1];
-        if (mergedLast && mergedLast.memberId === "gemini") return false;
-        const claimAt = Number(remote.geminiClaimAt || 0);
-        const pendingFresh = remote.geminiStatus === "pending" && remote.geminiClaim && now - claimAt < 60000;
-        if (pendingFresh && remote.geminiClaim !== local.geminiClaim) return false;
-        posts[idx] = {
-          ...remote,
-          comments: merged,
-          askGemini: true,
-          geminiStatus: "pending",
-          geminiError: "",
-          geminiClaim: claim,
-          geminiClaimAt: now,
-        };
-        tx.update(familyRef, { posts });
-        return { claim, comments: merged };
-      });
-      if (!won || won === true) {
-        if (!won) return false;
-        local.geminiClaim = claim;
-        local.geminiClaimAt = now;
-        return true;
-      }
-      if (Array.isArray(won.comments) && won.comments.length > localComments.length) {
-        local.comments = won.comments;
-      }
-      local.geminiClaim = won.claim;
+    if (!familyRef || !db) {
+      local.geminiClaim = claim;
       local.geminiClaimAt = now;
       return true;
-    } catch (_) {
-      return false;
     }
+    if (isUserInitiated) {
+      await flushSaveNow().catch(() => {});
+    }
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const won = await db.runTransaction(async (tx) => {
+          const snap = await tx.get(familyRef);
+          if (!snap.exists) return true;
+          const posts = Array.isArray(snap.data().posts) ? snap.data().posts : [];
+          const idx = posts.findIndex((p) => p.id === postId);
+          if (idx < 0) return true;
+          const remote = posts[idx];
+          const remoteComments = Array.isArray(remote.comments) ? remote.comments : [];
+          const useLocal = localComments.length >= remoteComments.length;
+          const merged = useLocal ? localComments : remoteComments;
+          const mergedLast = merged[merged.length - 1];
+          if (mergedLast && mergedLast.memberId === "gemini") return false;
+          const claimAt = Number(remote.geminiClaimAt || 0);
+          const pendingFresh = remote.geminiStatus === "pending" && remote.geminiClaim && now - claimAt < 45000;
+          if (reason !== "retry" && pendingFresh && remote.geminiClaim !== local.geminiClaim) return false;
+          posts[idx] = {
+            ...remote,
+            comments: merged,
+            askGemini: true,
+            geminiStatus: "pending",
+            geminiError: "",
+            geminiClaim: claim,
+            geminiClaimAt: now,
+          };
+          tx.update(familyRef, { posts });
+          return { claim, comments: merged };
+        });
+        if (!won || won === true) {
+          if (!won) return false;
+          local.geminiClaim = claim;
+          local.geminiClaimAt = now;
+          return true;
+        }
+        if (Array.isArray(won.comments) && won.comments.length > localComments.length) {
+          local.comments = won.comments;
+        }
+        local.geminiClaim = won.claim;
+        local.geminiClaimAt = now;
+        return true;
+      } catch (err) {
+        console.warn("[Gemini] claim attempt failed:", err);
+        if (attempt === 0) {
+          await new Promise((resolve) => setTimeout(resolve, 350));
+          continue;
+        }
+        if (isUserInitiated) {
+          local.geminiClaim = claim;
+          local.geminiClaimAt = now;
+          return true;
+        }
+        return false;
+      }
+    }
+    return false;
   }
 
   async function replyAsGemini(postId, reason) {
@@ -3251,17 +3394,16 @@
     geminiBusy.add(postId);
     let claimed = false;
     try {
-      claimed = await claimGeminiTurn(postId);
+      claimed = await claimGeminiTurn(postId, reason);
       if (!claimed) return;
       const current = state.posts.find((p) => p.id === postId) || post;
       current.geminiStatus = "pending";
       current.geminiError = "";
       render();
-      await ensureWeather();
+      await ensureWeatherQuick();
       const freshForPrompt = state.posts.find((p) => p.id === postId) || post;
       const includedComments = (freshForPrompt.comments || []).length;
-      const model = await geminiModel();
-      let text = await generateGeminiText(model, geminiThreadPrompt(freshForPrompt), freshForPrompt.images);
+      let text = await generateGeminiText(geminiThreadPrompt(freshForPrompt), freshForPrompt.images);
       if (GEMINI_KID_IDS.has(geminiAskerId(freshForPrompt))) {
         text = stripGeminiLinks(text);
         if (!text) throw new Error("empty");
@@ -3283,6 +3425,7 @@
       save();
       render();
     } catch (err) {
+      console.warn("[Gemini] reply failed:", err);
       const fresh = state.posts.find((p) => p.id === postId);
       if (fresh && fresh.geminiStatus !== "done") {
         fresh.geminiStatus = "error";
@@ -3298,6 +3441,8 @@
       if (geminiFollowUp.has(postId)) {
         geminiFollowUp.delete(postId);
         replyAsGemini(postId, "comment");
+      } else if (state.tab === "talk") {
+        renderTalk();
       }
     }
   }
@@ -6755,7 +6900,7 @@
         if (form) await savePostFromForm(form);
       }
       const geminiRetry = e.target.closest("[data-gemini-retry]");
-      if (geminiRetry) replyAsGemini(geminiRetry.dataset.geminiRetry);
+      if (geminiRetry) replyAsGemini(geminiRetry.dataset.geminiRetry, "retry");
       if (e.target.id === "save-pin") {
         const form = document.getElementById("pin-form");
         const fd = new FormData(form);
