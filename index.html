@@ -12,7 +12,9 @@
   <title>채소가족허브</title>
   <script>
     try {
-      if (sessionStorage.getItem("family-hub-started")) document.documentElement.classList.add("started");
+      const valid = { jaesang: 1, sinjeong: 1, sua: 1, sumin: 1 };
+      const u = sessionStorage.getItem("family-hub-session-user") || localStorage.getItem("family-hub-auth-user");
+      if (u && valid[u]) document.documentElement.classList.add("started");
     } catch (_) {}
   </script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -20,16 +22,16 @@
   <link href="https://fonts.googleapis.com/css2?family=Gaegu:wght@700&family=Jua&family=Nunito:wght@500;700;800&display=swap" rel="stylesheet" media="print" onload="this.media='all'" />
   <noscript><link href="https://fonts.googleapis.com/css2?family=Gaegu:wght@700&family=Jua&family=Nunito:wght@500;700;800&display=swap" rel="stylesheet" /></noscript>
   <link rel="manifest" href="manifest.webmanifest" />
-  <link rel="icon" href="icons/icon-192.png?v=78" type="image/png" />
-  <link rel="apple-touch-icon" href="icons/icon-512.png?v=78" />
-  <link rel="stylesheet" href="styles.css?v=78" />
-  <link rel="stylesheet" href="theme-veggie.css?v=78" />
+  <link rel="icon" href="icons/icon-192.png?v=79" type="image/png" />
+  <link rel="apple-touch-icon" href="icons/icon-512.png?v=79" />
+  <link rel="stylesheet" href="styles.css?v=79" />
+  <link rel="stylesheet" href="theme-veggie.css?v=79" />
   <script defer src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
   <script defer src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
-  <script defer src="firebase-config.js?v=78"></script>
-  <script defer src="gcal.js?v=78"></script>
-  <script defer src="widget-snapshot.js?v=78"></script>
-  <script defer src="app.js?v=78"></script>
+  <script defer src="firebase-config.js?v=79"></script>
+  <script defer src="gcal.js?v=79"></script>
+  <script defer src="widget-snapshot.js?v=79"></script>
+  <script defer src="app.js?v=79"></script>
 </head>
 <body>
   <div id="splash" class="splash">
@@ -38,10 +40,22 @@
       <h1 class="veggie-wordmark splash-title"><span class="wm-green">채소가족</span><span class="wm-orange">허브</span></h1>
       <p class="splash-copy">다른 듯 닮은 우리,<br />채소처럼 다채로운 가족 이야기</p>
     </div>
-    <div class="splash-actions">
-      <button id="splash-start" class="splash-start" type="button">시작하기 <span aria-hidden="true">→</span></button>
-      <button id="splash-admin-start" class="splash-admin-link" type="button">관리자로 시작하기</button>
-    </div>
+    <form id="login-form" class="splash-login-card" action="#" method="post" novalidate>
+      <label class="login-field">
+        <span>아이디</span>
+        <input type="text" name="userId" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="아이디를 입력하세요" required />
+      </label>
+      <label class="login-field">
+        <span>비밀번호</span>
+        <input type="password" name="password" inputmode="numeric" autocomplete="current-password" placeholder="비밀번호를 입력하세요" required />
+      </label>
+      <label class="login-auto">
+        <input type="checkbox" name="autoLogin" checked />
+        <span>자동 로그인</span>
+      </label>
+      <p id="login-error" class="login-error" role="alert" hidden></p>
+      <button id="login-submit" class="splash-start login-submit" type="submit">로그인 <span aria-hidden="true">→</span></button>
+    </form>
   </div>
 
   <div id="nav-drawer" class="drawer" hidden>
@@ -56,6 +70,7 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
         </button>
       </div>
+      <div id="drawer-user" class="drawer-user"></div>
       <nav id="drawer-nav" class="drawer-nav"></nav>
       <div class="drawer-foot">
         <p>우리 가족과<br />언제나 함께해요!</p>
@@ -143,7 +158,7 @@
         <h2 class="talk-heading">용돈</h2>
         <button id="add-stamp-btn" class="primary" type="button">도장 찍기</button>
       </div>
-      <p class="hint">도장은 비밀번호를 입력한 뒤에만 찍을 수 있어요. 유수아는 월 단위, 유수민은 주 단위(월~일)로 집계되며 일정에도 같이 표시됩니다.</p>
+      <p class="hint">유수아는 월 단위, 유수민은 주 단위(월~일)로 집계되며 일정에도 같이 표시됩니다. 도장 찍기·취소는 아빠·엄마만 할 수 있어요.</p>
       <div id="stamp-board" class="stamp-board"></div>
     </section>
 
@@ -220,28 +235,6 @@
 
     <section id="view-settings" class="view">
       <div class="card-grid">
-        <article class="card">
-          <h3>도장 비밀번호</h3>
-          <p class="hint">처음 비밀번호는 1234 입니다. 숫자만 사용할 수 있어요.</p>
-          <form id="pin-form" class="stack" action="#" method="post">
-            <label>현재 비밀번호
-              <input type="password" inputmode="numeric" name="current" maxlength="8" required />
-            </label>
-            <label>새 비밀번호
-              <input type="password" inputmode="numeric" name="next" maxlength="8" required />
-            </label>
-            <label>새 비밀번호 확인
-              <input type="password" inputmode="numeric" name="confirm" maxlength="8" required />
-            </label>
-            <button class="primary" type="button" id="save-pin">비밀번호 바꾸기</button>
-          <button type="button" id="reset-pin">1234로 초기화</button>
-          </form>
-        </article>
-        <article class="card">
-          <h3>이 기기 기본 작성자</h3>
-          <p class="hint">가족마다 휴대폰이 다르면, 각자 기기에서 본인으로 저장해 두세요.</p>
-          <form id="device-member-form" class="stack" action="#" method="post"></form>
-        </article>
         <article class="card">
           <h3>가족소개</h3>
           <p class="hint">가족소개 화면의 생일·별명·취미와 반려동물의 품종·생일·우리 집에 온 날에 쓰입니다.</p>

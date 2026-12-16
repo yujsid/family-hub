@@ -43,10 +43,15 @@
     { tab: "settings", label: "설정", drawerOnly: true },
   ];
   const TABS = NAV_ITEMS.map((it) => it.tab);
-  const STARTED_SESSION_KEY = "family-hub-started";
   const TAB_SESSION_KEY = "family-hub-tab";
-  const SETTINGS_UNLOCK_SESSION_KEY = "family-hub-settings-unlocked";
-  const ADMIN_SESSION_KEY = "family-hub-admin";
+  const AUTH_AUTO_KEY = "family-hub-auth-user";
+  const AUTH_SESSION_KEY = "family-hub-session-user";
+  const AUTH_USERS = [
+    { memberId: "jaesang", username: "Pumbaa", password: "1118", role: "admin" },
+    { memberId: "sinjeong", username: "Elly", password: "0114", role: "parent" },
+    { memberId: "sua", username: "Mia", password: "0219", role: "child" },
+    { memberId: "sumin", username: "Rex", password: "1208", role: "child" },
+  ];
   const ALLOWANCE_MEMBERS = PEOPLE_MEMBERS.filter((m) => m.role === "딸" || m.role === "아들");
   const ALLOWANCE_CYCLE = { sua: "month", sumin: "week" };
 
@@ -323,45 +328,117 @@
     saving: false,
     applyingRemote: false,
     gcalSyncing: false,
-    isAdmin: readAdminMode(),
-    settingsUnlocked: readSettingsUnlocked(),
+    currentUserId: readAuthenticatedMemberId(),
   };
 
-  function readAdminMode() {
-    try {
-      return sessionStorage.getItem(ADMIN_SESSION_KEY) === "1";
-    } catch (_) {
-      return false;
-    }
+  function authAccountByMemberId(memberId) {
+    return AUTH_USERS.find((u) => u.memberId === memberId) || null;
   }
 
-  function setAdminMode(on) {
-    const active = Boolean(on);
-    state.isAdmin = active;
+  function authenticateAccount(userId, password) {
+    const idNorm = String(userId || "").trim().toLowerCase();
+    const pwNorm = String(password || "").trim();
+    if (!idNorm || !pwNorm) return null;
+    return AUTH_USERS.find((u) => u.username.toLowerCase() === idNorm && u.password === pwNorm) || null;
+  }
+
+  function readAuthenticatedMemberId() {
     try {
-      if (active) sessionStorage.setItem(ADMIN_SESSION_KEY, "1");
-      else sessionStorage.removeItem(ADMIN_SESSION_KEY);
+      const fromSession = sessionStorage.getItem(AUTH_SESSION_KEY);
+      if (fromSession && authAccountByMemberId(fromSession)) return fromSession;
+      const fromAuto = localStorage.getItem(AUTH_AUTO_KEY);
+      if (fromAuto && authAccountByMemberId(fromAuto)) {
+        sessionStorage.setItem(AUTH_SESSION_KEY, fromAuto);
+        return fromAuto;
+      }
     } catch (_) {
       /* ignore */
     }
-    if (active) setSettingsUnlocked();
+    return "";
   }
 
-  function readSettingsUnlocked() {
+  function persistAuthSession(memberId, autoLogin) {
+    state.currentUserId = memberId || "";
     try {
-      return sessionStorage.getItem(SETTINGS_UNLOCK_SESSION_KEY) === "1" || readAdminMode();
-    } catch (_) {
-      return false;
-    }
-  }
-
-  function setSettingsUnlocked() {
-    state.settingsUnlocked = true;
-    try {
-      sessionStorage.setItem(SETTINGS_UNLOCK_SESSION_KEY, "1");
+      if (memberId) {
+        sessionStorage.setItem(AUTH_SESSION_KEY, memberId);
+        if (autoLogin) localStorage.setItem(AUTH_AUTO_KEY, memberId);
+        else localStorage.removeItem(AUTH_AUTO_KEY);
+      } else {
+        sessionStorage.removeItem(AUTH_SESSION_KEY);
+        localStorage.removeItem(AUTH_AUTO_KEY);
+        sessionStorage.removeItem(TAB_SESSION_KEY);
+      }
     } catch (_) {
       /* ignore */
     }
+  }
+
+  function currentUser() {
+    return memberById(state.currentUserId) || null;
+  }
+
+  function currentUserRole() {
+    return authAccountByMemberId(state.currentUserId)?.role || "";
+  }
+
+  function isAdminUser() {
+    return currentUserRole() === "admin";
+  }
+
+  function isParentUser() {
+    const r = currentUserRole();
+    return r === "admin" || r === "parent";
+  }
+
+  function canAccessSettings() {
+    return isAdminUser();
+  }
+
+  function canManageAllowance() {
+    return isParentUser();
+  }
+
+  function canEditEvent(memberId) {
+    if (!state.currentUserId) return false;
+    if (isAdminUser()) return true;
+    if (isParentUser()) return memberId !== "jaesang";
+    return memberId === state.currentUserId;
+  }
+
+  function canToggleTodo(memberId) {
+    return canEditEvent(memberId);
+  }
+
+  function allowedEventMembers(kind) {
+    const base = kind === "todo" ? PEOPLE_MEMBERS : MEMBERS;
+    return base.filter((m) => canEditEvent(m.id));
+  }
+
+  function canDeletePost(post) {
+    if (!post || !state.currentUserId) return false;
+    if (isAdminUser()) return true;
+    return post.memberId === state.currentUserId;
+  }
+
+  function canDeleteComment(comment) {
+    if (!comment || !state.currentUserId) return false;
+    if (isAdminUser()) return true;
+    return comment.memberId === state.currentUserId;
+  }
+
+  function canEditPetWeight() {
+    return isParentUser();
+  }
+
+  function syncDefaultGamePlayers() {
+    const id = state.currentUserId;
+    if (!id || !POKE_PLAYER_OPTIONS.some((p) => p.id === id)) return;
+    if (state.pokeSession.phase === "setup") state.pokeSession.playerId = id;
+    if (state.timesSession.phase === "setup") state.timesSession.playerId = id;
+    if (state.mathSession.phase === "setup") state.mathSession.playerId = id;
+    if (state.oxSession.phase === "setup") state.oxSession.playerId = id;
+    if (state.typeSession.phase === "setup") state.typeSession.playerId = id;
   }
 
   function readSavedTab() {
@@ -369,7 +446,7 @@
       let saved = sessionStorage.getItem(TAB_SESSION_KEY);
       if (saved === "pets") saved = "intro";
       if (!TABS.includes(saved)) return "home";
-      if (saved === "settings" && !readSettingsUnlocked()) return "home";
+      if (saved === "settings" && !canAccessSettings()) return "home";
       return saved;
     } catch (_) {
       return "home";
@@ -1278,6 +1355,9 @@
   }
 
   function getPreferredMemberId(pool = PEOPLE_MEMBERS) {
+    if (state.currentUserId && pool.some((m) => m.id === state.currentUserId)) {
+      return state.currentUserId;
+    }
     try {
       const saved = localStorage.getItem(PREFERRED_MEMBER_KEY);
       if (saved && pool.some((m) => m.id === saved)) return saved;
@@ -1559,18 +1639,20 @@
     const done = occ.kind === "todo" && isTodoDone(ev, due);
     const time = formatEventWhen(occ, ev);
     const dueNote = overdue ? `${due.getMonth() + 1}월 ${due.getDate()}일 · 지연` : time;
+    const canEdit = canEditEvent(occ.memberId);
+    const canToggle = canToggleTodo(occ.memberId);
     return `<div class="item-row kind-${occ.kind}${done ? " is-done" : ""}${overdue ? " is-overdue" : ""}" style="--member:${m.color}">
       <span class="item-kind">${occ.kind === "todo" ? "할일" : "일정"}</span>
       ${
         occ.kind === "todo"
-          ? `<input type="checkbox" data-toggle-todo="${ev.id}" data-date="${ymd(due)}" ${done ? "checked" : ""} />`
+          ? `<input type="checkbox" data-toggle-todo="${ev.id}" data-date="${ymd(due)}" ${done ? "checked" : ""} ${canToggle ? "" : "disabled"} />`
           : `<span class="dot" style="background:${m.color};margin-top:6px"></span>`
       }
       <div class="item-body">
         <strong>${done ? "✓ " : occ.kind === "todo" ? "○ " : ""}${esc(occ.title)}</strong>
         <div class="meta">${esc(m.name)} · ${dueNote}${isRecurring(ev) ? " · 반복" : ""}${!overdue && isMultiDayEvent(ev) ? " · 기간" : ""}${done ? ` · ${completionLabel(ev, due)}` : ""}</div>
       </div>
-      <button type="button" data-edit-event="${ev.id}" data-occurrence-date="${ymd(due)}">수정</button>
+      ${canEdit ? `<button type="button" data-edit-event="${ev.id}" data-occurrence-date="${ymd(due)}">수정</button>` : ""}
     </div>`;
   }
 
@@ -1734,6 +1816,7 @@
       return `${weatherLine}<div class="day-list">${emptyState("이 날 등록된 일정·할 일·도장이 없습니다.")}</div>`;
     }
     const rows = items.map((entry) => agendaRowHtml(entry.ev, entry.due, entry.overdue)).join("");
+    const canStamp = canManageAllowance();
     const stampRows = stamps
       .map(
         (s) => `
@@ -1744,7 +1827,7 @@
             <strong>${categoryById(s.categoryId).name}</strong>
             <div class="meta">${memberById(s.memberId).name}${s.note ? " · " + s.note : ""}</div>
           </div>
-          <button class="danger" type="button" data-del-stamp="${s.id}">삭제</button>
+          ${canStamp ? `<button class="danger" type="button" data-del-stamp="${s.id}">삭제</button>` : ""}
         </div>`
       )
       .join("");
@@ -1758,6 +1841,7 @@
       return emptyState("아직 비어 있어요. 일정, 할 일, 용돈을 추가해 보세요.");
     }
     const rows = items.map((entry) => agendaRowHtml(entry.ev, entry.due, entry.overdue)).join("");
+    const canStamp = canManageAllowance();
     const stampRows = stamps
       .map(
         (s) => `<div class="item-row kind-stamp" style="--member:${memberById(s.memberId).color}">
@@ -1765,7 +1849,7 @@
           <span>${categoryById(s.categoryId).emoji}</span>
           <div class="item-body"><strong>${esc(categoryById(s.categoryId).name)}</strong>
           <div class="meta">${esc(memberById(s.memberId).name)}${s.note ? " · " + esc(s.note) : ""}</div></div>
-          <button class="danger" type="button" data-del-stamp="${s.id}">삭제</button>
+          ${canStamp ? `<button class="danger" type="button" data-del-stamp="${s.id}">삭제</button>` : ""}
         </div>`
       )
       .join("");
@@ -1789,7 +1873,7 @@
     return `<section class="meal-plan-block">
       <div class="meal-plan-head">
         <h4>식단표</h4>
-        <button type="button" class="ghost tiny" id="goto-meal-settings">설정에서 입력</button>
+        ${canAccessSettings() ? `<button type="button" class="ghost tiny" id="goto-meal-settings">설정에서 입력</button>` : ""}
       </div>
       <div class="meal-list">${rows}</div>
       ${
@@ -1817,7 +1901,7 @@
         <div class="panel-actions">
           <button type="button" id="panel-add-event">일정</button>
           <button type="button" id="panel-add-todo">할 일</button>
-          <button type="button" id="panel-add-stamp">용돈</button>
+          ${canManageAllowance() ? `<button type="button" id="panel-add-stamp">용돈</button>` : ""}
         </div>
         <div class="legend">
           <span class="legend-type schedule">일정</span>
@@ -1846,14 +1930,16 @@
     const m = memberById(occ.memberId);
     const done = isTodoDone(ev, d);
     const time = formatEventWhen(occ, ev);
+    const canEdit = canEditEvent(occ.memberId);
+    const canToggle = canToggleTodo(occ.memberId);
     return `<div class="item-row kind-todo${done ? " is-done" : ""}${overdue && !done ? " is-overdue" : ""}" style="--member:${m.color}">
       <span class="item-kind">할일</span>
-      <input type="checkbox" data-toggle-todo="${ev.id}" data-date="${ymd(d)}" ${done ? "checked" : ""} />
+      <input type="checkbox" data-toggle-todo="${ev.id}" data-date="${ymd(d)}" ${done ? "checked" : ""} ${canToggle ? "" : "disabled"} />
       <div class="item-body">
         <strong>${done ? "✓ " : "○ "}${esc(occ.title)}</strong>
         <div class="meta">${esc(m.name)} · ${formatTodoDateLabel(d)} · ${time}${isRecurring(ev) ? " · 반복" : ""}${done ? ` · ${completionLabel(ev, d)}` : overdue ? " · 지연" : ""}</div>
       </div>
-      <button type="button" data-edit-event="${ev.id}" data-occurrence-date="${ymd(d)}">수정</button>
+      ${canEdit ? `<button type="button" data-edit-event="${ev.id}" data-occurrence-date="${ymd(d)}">수정</button>` : ""}
     </div>`;
   }
 
@@ -2324,17 +2410,27 @@
   }
 
   function renderStampBoard() {
+    const canStamp = canManageAllowance();
+    const addBtn = $("#add-stamp-btn");
+    if (addBtn) addBtn.hidden = !canStamp;
     replaceHtml($("#stamp-board"), ALLOWANCE_MEMBERS.map((m) => {
       const period = allowancePeriodFor(m.id);
       const list = stampsInRange(m.id, period.startYmd, period.endYmd);
       const cats = state.categories.map((c) => {
         const n = list.filter((s) => s.categoryId === c.id).length;
         const won = n * (state.rates[c.id] || 0);
-        return `<button class="stamp-btn" type="button" data-quick-stamp="${m.id}" data-cat="${c.id}">
+        if (canStamp) {
+          return `<button class="stamp-btn" type="button" data-quick-stamp="${m.id}" data-cat="${c.id}">
+            <span>${c.emoji} ${c.name}</span>
+            <strong class="stamp-count">${n}</strong>
+            <small>${won.toLocaleString()}원</small>
+          </button>`;
+        }
+        return `<div class="stamp-btn is-readonly">
           <span>${c.emoji} ${c.name}</span>
           <strong class="stamp-count">${n}</strong>
           <small>${won.toLocaleString()}원</small>
-        </button>`;
+        </div>`;
       }).join("");
       const todoCount = completedTodosInRange(m.id, period.startYmd, period.endYmd);
       const todoWon = todoCount * (state.todoRate || 0);
@@ -2402,6 +2498,7 @@
       replaceHtml(feed, emptyState("아직 글이 없어요. 첫 글을 남겨 보세요."));
       return;
     }
+    const me = currentUser() || PEOPLE_MEMBERS[0];
     const html = posts
       .map((post) => {
         const author = talkAuthor(post.memberId);
@@ -2410,13 +2507,14 @@
           .map((c) => {
             const who = talkAuthor(c.memberId);
             const geminiClass = c.memberId === "gemini" ? " talk-comment-gemini" : "";
+            const canDelC = canDeleteComment(c);
             return `<div class="talk-comment${geminiClass}" style="--member:${who.color}">
               <div class="talk-meta">
                 <span class="dot" style="background:${who.color}"></span>
                 <strong>${esc(who.name)}</strong>
                 ${who.role ? `<span class="talk-role">${esc(who.role)}</span>` : ""}
                 <span class="talk-time">${esc(formatWhen(c.createdAt))}</span>
-                <button class="ghost tiny" type="button" data-del-comment="${esc(c.id)}" data-post-id="${esc(post.id)}">삭제</button>
+                ${canDelC ? `<button class="ghost tiny" type="button" data-del-comment="${esc(c.id)}" data-post-id="${esc(post.id)}">삭제</button>` : ""}
               </div>
               <p class="talk-body">${richText(c.body)}</p>
             </div>`;
@@ -2436,13 +2534,14 @@
                 </div>`
               : "";
         const title = post.title ? `<h3 class="talk-title">${esc(post.title)}</h3>` : "";
+        const canDelP = canDeletePost(post);
         return `<article class="talk-post" style="--member:${author.color}">
           <header class="talk-meta">
             <span class="dot" style="background:${author.color}"></span>
             <strong>${esc(author.name)}</strong>
             <span class="talk-role">${esc(author.role)}</span>
             <span class="talk-time">${esc(formatWhen(post.createdAt))}</span>
-            <button class="ghost tiny" type="button" data-del-post="${esc(post.id)}">삭제</button>
+            ${canDelP ? `<button class="ghost tiny" type="button" data-del-post="${esc(post.id)}">삭제</button>` : ""}
           </header>
           ${title}
           ${post.body ? `<p class="talk-body">${richText(post.body)}</p>` : ""}
@@ -2453,7 +2552,7 @@
             ${geminiStatusHtml}
             ${commentHtml || geminiStatusHtml ? "" : `<p class="hint talk-empty-comments">아직 댓글이 없어요.</p>`}
             <form class="comment-form" data-post-id="${esc(post.id)}" action="#" method="post">
-              <select name="memberId" aria-label="작성자">${memberSelectOptions(getPreferredMemberId())}</select>
+              <span class="comment-author-tag"><span class="dot" style="background:${me.color}"></span>${esc(me.shortName || me.name)}</span>
               <input name="body" required maxlength="500" placeholder="${post.askGemini ? "이어서 물어보세요" : "댓글을 입력하세요"}" />
               <button class="primary" type="submit">달기</button>
             </form>
@@ -2983,12 +3082,11 @@
   }
 
   function postForm(askGemini) {
+    const me = currentUser() || PEOPLE_MEMBERS[0];
     openModal(`
       <h3>${askGemini ? "AI에게 물어보기" : "글 쓰기"}</h3>
       <form id="post-form" class="stack" action="#" method="post" data-ask-gemini="${askGemini ? "1" : ""}">
-        <label>작성자
-          <select name="memberId">${memberSelectOptions(getPreferredMemberId())}</select>
-        </label>
+        <div class="post-author-pill"><span class="dot" style="background:${me.color}"></span>작성자: ${esc(me.name)} (${esc(me.role)})</div>
         <label>${askGemini ? "질문" : "내용"}
           <textarea name="body" rows="5" maxlength="2000" placeholder="${askGemini ? "예: 이 사진 속 식물이 뭐야?" : "가족에게 전할 말을 적어 주세요."}"></textarea>
         </label>
@@ -3015,8 +3113,7 @@
     const askGemini = form.dataset.askGemini === "1";
     if (!body && !photos.length) return toast(askGemini ? "질문이나 사진을 넣어 주세요." : "내용이나 사진을 넣어 주세요.");
     if (!body && askGemini) body = "이 사진을 보고 알려 줘.";
-    const memberId = fd.get("memberId") || getPreferredMemberId();
-    setPreferredMemberId(memberId);
+    const memberId = state.currentUserId || getPreferredMemberId();
     const button = document.getElementById("save-post");
     form.dataset.saving = "1";
     if (button) button.disabled = true;
@@ -3057,8 +3154,7 @@
     const fd = new FormData(form);
     const body = String(fd.get("body") || "").trim();
     if (!body) return toast("댓글을 입력해 주세요.");
-    const memberId = fd.get("memberId") || getPreferredMemberId();
-    setPreferredMemberId(memberId);
+    const memberId = state.currentUserId || getPreferredMemberId();
     post.comments = Array.isArray(post.comments) ? post.comments : [];
     post.comments.push({
       id: uid(),
@@ -3613,13 +3709,14 @@
     const pet = petById(petId);
     if (!pet) return;
     const info = state.pets[pet.id];
+    const canEdit = canEditPetWeight();
     const rows = [...info.weights]
       .reverse()
       .map(
         (w) => `<li class="pet-weight-row">
           <span>${formatPetDate(w.date)}</span>
           <strong>${formatPetWeight(pet, w.value)}</strong>
-          <button type="button" class="danger tiny" data-del-weight="${pet.id}|${w.date}">삭제</button>
+          ${canEdit ? `<button type="button" class="danger tiny" data-del-weight="${pet.id}|${w.date}">삭제</button>` : ""}
         </li>`
       )
       .join("");
@@ -3634,15 +3731,19 @@
         </dl>
         <h4 class="profile-section-title">${pet.emoji} 체중 관리</h4>
         ${petWeightChartSvg(pet, info.weights)}
-        <form id="pet-weight-form" class="pet-weight-form" action="#" method="post">
-          <input type="hidden" name="petId" value="${pet.id}" />
-          <label>날짜 <input type="date" name="date" required value="${ymd(new Date())}" /></label>
-          <label>체중 (${pet.unit})
-            <input type="number" name="value" required min="0" step="${pet.step}" inputmode="decimal" placeholder="${pet.unit === "kg" ? "예: 3.25" : "예: 45.5"}" />
-          </label>
-          <button class="primary" type="button" id="save-pet-weight">기록</button>
-        </form>
-        <p class="hint">같은 날짜로 다시 기록하면 그 날 체중이 바뀝니다.</p>
+        ${
+          canEdit
+            ? `<form id="pet-weight-form" class="pet-weight-form" action="#" method="post">
+                <input type="hidden" name="petId" value="${pet.id}" />
+                <label>날짜 <input type="date" name="date" required value="${ymd(new Date())}" /></label>
+                <label>체중 (${pet.unit})
+                  <input type="number" name="value" required min="0" step="${pet.step}" inputmode="decimal" placeholder="${pet.unit === "kg" ? "예: 3.25" : "예: 45.5"}" />
+                </label>
+                <button class="primary" type="button" id="save-pet-weight">기록</button>
+              </form>
+              <p class="hint">같은 날짜로 다시 기록하면 그 날 체중이 바뀝니다.</p>`
+            : ""
+        }
         ${rows ? `<ol class="pet-weight-list">${rows}</ol>` : ""}
         <div class="modal-actions">
           <button type="button" id="cancel-modal">닫기</button>
@@ -3652,6 +3753,7 @@
   }
 
   function savePetWeightFromForm(form) {
+    if (!canEditPetWeight()) return toast("체중 기록은 아빠·엄마만 관리할 수 있어요.");
     if (!form.checkValidity()) {
       form.reportValidity();
       return;
@@ -3672,6 +3774,7 @@
   }
 
   function deletePetWeight(key) {
+    if (!canEditPetWeight()) return toast("체중 기록은 아빠·엄마만 관리할 수 있어요.");
     const [petId, date] = String(key).split("|");
     const pet = petById(petId);
     if (!pet) return;
@@ -3736,7 +3839,6 @@
   }
 
   function renderSettings() {
-    const preferred = getPreferredMemberId();
     renderIntroSettingsForm();
     const rows = state.categories
       .map(
@@ -3749,14 +3851,6 @@
         </div>`
       )
       .join("");
-    $("#device-member-form").innerHTML = `
-      <label>기본 작성자
-        <select name="memberId" id="preferred-member">
-          ${memberSelectOptions(preferred)}
-        </select>
-      </label>
-      <p class="hint">이 휴대폰/컴퓨터에만 저장됩니다. 글·댓글·일정 추가 시 기본으로 선택돼요.</p>
-      <button class="primary" type="button" id="save-preferred-member">이 기기에 저장</button>`;
     const region = getWeatherRegion();
     const keyVal = getWeatherServiceKey();
     $("#weather-form").innerHTML = `
@@ -6276,10 +6370,15 @@
 
   function eventForm(existing, kind, occurrenceDate) {
     const occDate = occurrenceDate || (existing && existing.date) || ymd(state.selected);
+    const allowedMembers = allowedEventMembers((existing && existing.kind) || kind || "schedule");
+    if (!allowedMembers.length) return toast("권한이 없습니다.");
+    const defaultMemberId = allowedMembers.some((m) => m.id === state.currentUserId)
+      ? state.currentUserId
+      : allowedMembers[0].id;
     const base = existing || {
       kind: kind || "schedule",
       title: "",
-      memberId: getPreferredMemberId(),
+      memberId: defaultMemberId,
       date: occDate,
       allDay: true,
       startTime: "16:00",
@@ -6291,6 +6390,9 @@
       note: "",
     };
     const ev = existing ? getOccurrence(existing, parseYmd(occDate)) : base;
+    if (existing && !canEditEvent(ev.memberId)) {
+      return toast("이 일정은 수정할 권한이 없어요.");
+    }
     const series = existing || base;
     const startDateVal = existing && !isRecurring(existing) ? series.date || occDate : occDate;
     const endDateVal = series.endDate || "";
@@ -6319,7 +6421,7 @@
         <label>제목 <input name="title" required value="${ev.title || ""}" placeholder="예: 영어 학원, 숙제" /></label>
         <label>가족
           <select name="memberId">
-            ${(ev.kind === "todo" ? PEOPLE_MEMBERS : MEMBERS)
+            ${allowedMembers
               .map(
                 (m) =>
                   `<option value="${m.id}" ${m.id === ev.memberId ? "selected" : ""}>${esc(memberOptionLabel(m))}</option>`
@@ -6409,7 +6511,15 @@
     const occurrenceDate = fd.get("occurrenceDate") || fd.get("date");
     const fields = readEventFields(form);
     const existing = id ? state.events.find((x) => x.id === id) : null;
-    setPreferredMemberId(fields.memberId);
+    if (!canEditEvent(fields.memberId)) {
+      return toast("이 가족의 일정·할 일은 추가하거나 수정할 수 없어요.");
+    }
+    if (existing) {
+      const existingOcc = getOccurrence(existing, parseYmd(occurrenceDate));
+      if (!canEditEvent(existingOcc.memberId)) {
+        return toast("이 일정은 수정할 권한이 없어요.");
+      }
+    }
 
     if (existing && isRecurring(existing) && scope === "one") {
       existing.excludeDates = existing.excludeDates || [];
@@ -6479,9 +6589,10 @@
     const occurrenceDate = fd.get("occurrenceDate") || fd.get("date");
     const existing = state.events.find((x) => x.id === id);
     if (!existing) return;
-
-    const ok = await askPin("삭제 확인");
-    if (!ok) return;
+    const occ = getOccurrence(existing, parseYmd(occurrenceDate));
+    if (!canEditEvent(occ.memberId)) {
+      return toast("이 일정은 삭제할 권한이 없어요.");
+    }
 
     if (scope === "one" && isRecurring(existing)) {
       existing.excludeDates = existing.excludeDates || [];
@@ -6502,6 +6613,7 @@
   }
 
   async function saveStampFromForm(form) {
+    if (!canManageAllowance()) return toast("용돈 도장은 아빠·엄마만 찍을 수 있어요.");
     if (!form.checkValidity()) {
       form.reportValidity();
       return;
@@ -6515,8 +6627,6 @@
       note: String(fd.get("note") || ""),
     };
     setPreferredMemberId(draft.memberId);
-    const ok = await askPin();
-    if (!ok) return;
     state.stamps.push(draft);
     state.selected = parseYmd(draft.date);
     save();
@@ -6526,6 +6636,7 @@
   }
 
   function stampForm(presetMember, presetCat) {
+    if (!canManageAllowance()) return toast("용돈 도장은 아빠·엄마만 찍을 수 있어요.");
     const defaultKid = getPreferredMemberId(ALLOWANCE_MEMBERS);
     openModal(`
       <h3>용돈 찍기</h3>
@@ -6544,84 +6655,10 @@
         <label>메모 (기타일 때 유용) <input name="note" placeholder="예: 장보기 도와줌" /></label>
         <div class="modal-actions">
           <button type="button" id="cancel-modal">취소</button>
-          <button class="primary" type="button" id="save-stamp">${state.isAdmin ? "도장 찍기" : "비밀번호 입력 후 찍기"}</button>
+          <button class="primary" type="button" id="save-stamp">도장 찍기</button>
         </div>
       </form>
     `);
-  }
-
-  function askPin(title = "비밀번호", opts = {}) {
-    if (state.isAdmin && !opts.force) {
-      return Promise.resolve(true);
-    }
-    return new Promise((resolve) => {
-      state.pinBuffer = "";
-      state.pinResolve = resolve;
-      openModal(`
-        <h3>${title}</h3>
-        <p class="hint">숫자 비밀번호를 입력하세요. 키보드로도 입력할 수 있어요.</p>
-        <div class="pin-dots" id="pin-dots" aria-hidden="true"></div>
-        <input
-          id="pin-input"
-          class="pin-input"
-          type="password"
-          inputmode="numeric"
-          pattern="[0-9]*"
-          maxlength="8"
-          autocomplete="one-time-code"
-          enterkeyhint="done"
-          aria-label="비밀번호"
-        />
-        <div class="pin-pad">
-          ${[1, 2, 3, 4, 5, 6, 7, 8, 9, "C", 0, "OK"].map((n) => `<button type="button" data-pin="${n}">${n}</button>`).join("")}
-        </div>
-        <div class="modal-actions"><button type="button" id="cancel-modal">취소</button></div>
-      `);
-      updatePinDots();
-      const input = $("#pin-input");
-      if (input) {
-        requestAnimationFrame(() => input.focus());
-      }
-    });
-  }
-
-  function syncPinInput() {
-    const input = $("#pin-input");
-    if (input && input.value !== state.pinBuffer) input.value = state.pinBuffer;
-  }
-
-  function submitPinBuffer() {
-    if (!state.pinResolve) return;
-    const ok = state.pinBuffer === state.pin;
-    const resolve = state.pinResolve;
-    closeModal();
-    resolve(ok);
-    if (!ok) toast("비밀번호가 올바르지 않습니다.");
-  }
-
-  function applyPinKey(v) {
-    if (!state.pinResolve) return false;
-    if (v === "C") {
-      state.pinBuffer = "";
-    } else if (v === "Backspace") {
-      state.pinBuffer = state.pinBuffer.slice(0, -1);
-    } else if (v === "OK" || v === "Enter") {
-      submitPinBuffer();
-      return true;
-    } else if (/^\d$/.test(String(v)) && state.pinBuffer.length < 8) {
-      state.pinBuffer += String(v);
-    } else {
-      return false;
-    }
-    syncPinInput();
-    updatePinDots();
-    return true;
-  }
-
-  function updatePinDots() {
-    const el = $("#pin-dots");
-    if (el) el.textContent = "●".repeat(state.pinBuffer.length) || "○";
-    syncPinInput();
   }
 
   function shiftPeriod(dir) {
@@ -6639,14 +6676,9 @@
 
   async function goToTab(next) {
     if (!TABS.includes(next)) return;
-    if (next === "settings" && !state.settingsUnlocked) {
-      const ok = await askPin("설정 잠금 해제");
-      if (!ok) {
-        toast("설정에 들어가려면 비밀번호가 필요해요.");
-        return;
-      }
-      setSettingsUnlocked();
-      toast("설정을 열었어요!");
+    if (next === "settings" && !canAccessSettings()) {
+      toast("설정은 관리자만 들어갈 수 있어요.");
+      return;
     }
     state.tab = next;
     if (next === "game") {
@@ -6706,6 +6738,24 @@
     return `<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true">${NAV_ICONS[name] || ""}</svg>`;
   }
 
+  function renderDrawerUser() {
+    const box = $("#drawer-user");
+    if (!box) return;
+    const me = currentUser();
+    if (!me) {
+      box.innerHTML = "";
+      return;
+    }
+    const roleLabel = isAdminUser() ? "관리자" : me.role;
+    box.innerHTML = `
+      <div class="drawer-user-info">
+        <span class="dot" style="background:${me.color}"></span>
+        <span>${esc(me.name)}</span>
+        <span class="drawer-user-role">${esc(roleLabel)}</span>
+      </div>
+      <button type="button" id="logout-btn" class="drawer-logout-btn">로그아웃</button>`;
+  }
+
   function renderNav() {
     const tabs = $(".tabs");
     if (tabs) {
@@ -6715,11 +6765,15 @@
     }
     const drawer = $("#drawer-nav");
     if (drawer) {
-      drawer.innerHTML = NAV_ITEMS.map(
-        (it) =>
-          `${it.drawerOnly ? '<hr class="drawer-divider" />' : ""}<button type="button" class="drawer-item" data-go-tab="${it.tab}">${navIcon(it.tab)}<span>${it.label}</span></button>`
-      ).join("");
+      const visibleItems = NAV_ITEMS.filter((it) => it.tab !== "settings" || canAccessSettings());
+      drawer.innerHTML = visibleItems
+        .map(
+          (it) =>
+            `${it.drawerOnly ? '<hr class="drawer-divider" />' : ""}<button type="button" class="drawer-item" data-go-tab="${it.tab}">${navIcon(it.tab)}<span>${it.label}</span></button>`
+        )
+        .join("");
     }
+    renderDrawerUser();
   }
 
   function openDrawer() {
@@ -6738,24 +6792,63 @@
     }, 220);
   }
 
-  function startFromSplash(opts = {}) {
-    setAdminMode(Boolean(opts.admin));
-    try {
-      sessionStorage.setItem(STARTED_SESSION_KEY, "1");
-    } catch (_) {
-      /* ignore */
+  function loginFromForm(form) {
+    const fd = new FormData(form);
+    const userId = String(fd.get("userId") || "").trim();
+    const password = String(fd.get("password") || "").trim();
+    const autoLogin = fd.get("autoLogin") === "on";
+    const errorEl = $("#login-error");
+    const account = authenticateAccount(userId, password);
+    if (!account) {
+      if (errorEl) {
+        errorEl.textContent = !userId || !password ? "아이디와 비밀번호를 모두 입력해 주세요." : "아이디 또는 비밀번호가 맞지 않아요.";
+        errorEl.hidden = false;
+      }
+      const pwInput = form.querySelector('[name="password"]');
+      if (pwInput) {
+        pwInput.value = "";
+        pwInput.focus();
+      }
+      return;
     }
+    if (errorEl) {
+      errorEl.textContent = "";
+      errorEl.hidden = true;
+    }
+    persistAuthSession(account.memberId, autoLogin);
+    syncDefaultGamePlayers();
+    renderNav();
     const splash = $("#splash");
     if (splash) splash.classList.add("is-leaving");
     setTimeout(() => document.documentElement.classList.add("started"), 450);
     goToTab("home");
-    if (opts.admin) toast("관리자로 접속했습니다.");
+    const me = currentUser();
+    toast(isAdminUser() ? `관리자 ${me.name}님, 반가워요!` : `${me.name}(${me.role})님, 반가워요!`);
   }
 
-  async function startAsAdminFromSplash() {
-    const ok = await askPin("관리자로 시작하기", { force: true });
-    if (!ok) return;
-    startFromSplash({ admin: true });
+  function logoutUser() {
+    closeDrawer();
+    closeModal();
+    persistAuthSession("", false);
+    state.tab = "home";
+    renderNav();
+    render();
+    const splash = $("#splash");
+    if (splash) splash.classList.remove("is-leaving");
+    document.documentElement.classList.remove("started");
+    const form = $("#login-form");
+    if (form) {
+      const pw = form.querySelector('[name="password"]');
+      if (pw) pw.value = "";
+      const err = $("#login-error");
+      if (err) {
+        err.textContent = "";
+        err.hidden = true;
+      }
+      const idInput = form.querySelector('[name="userId"]');
+      if (idInput) requestAnimationFrame(() => idInput.focus());
+    }
+    toast("로그아웃했습니다.");
   }
 
   function bind() {
@@ -6870,6 +6963,7 @@
       if (e.target.id === "panel-add-todo") eventForm(null, "todo");
       if (e.target.id === "panel-add-stamp") stampForm();
       if (e.target.id === "goto-meal-settings") {
+        if (!canAccessSettings()) return toast("설정은 관리자만 들어갈 수 있어요.");
         closeModal();
         state.tab = "settings";
         render();
@@ -6901,31 +6995,6 @@
       }
       const geminiRetry = e.target.closest("[data-gemini-retry]");
       if (geminiRetry) replyAsGemini(geminiRetry.dataset.geminiRetry, "retry");
-      if (e.target.id === "save-pin") {
-        const form = document.getElementById("pin-form");
-        const fd = new FormData(form);
-        if (fd.get("current") !== state.pin) return toast("현재 비밀번호가 다릅니다.");
-        if (!/^\d{4,8}$/.test(fd.get("next"))) return toast("새 비밀번호는 숫자 4~8자리여야 합니다.");
-        if (fd.get("next") !== fd.get("confirm")) return toast("새 비밀번호가 서로 다릅니다.");
-        state.pin = fd.get("next");
-        save();
-        form.reset();
-        toast("비밀번호를 바꿨습니다.");
-      }
-      if (e.target.id === "reset-pin") {
-        if (!window.confirm("설정·용돈 비밀번호를 1234로 초기화할까요?")) return;
-        state.pin = "1234";
-        save();
-        const form = document.getElementById("pin-form");
-        if (form) form.reset();
-        toast("비밀번호를 1234로 초기화했습니다.");
-      }
-      if (e.target.id === "save-preferred-member") {
-        const sel = $("#preferred-member");
-        if (!sel) return;
-        setPreferredMemberId(sel.value);
-        toast(`${memberById(sel.value)?.name || "선택"}님으로 이 기기 기본값을 저장했어요.`);
-      }
       if (e.target.id === "save-weather") {
         const regionSel = $("#weather-region");
         const keyInput = $("#weather-service-key");
@@ -7001,9 +7070,8 @@
       }
       if (e.target.closest("[data-drawer-open]")) openDrawer();
       if (e.target.closest("[data-drawer-close]")) closeDrawer();
-      if (e.target.closest("#splash-start")) startFromSplash();
-      if (e.target.closest("#splash-admin-start")) {
-        await startAsAdminFromSplash();
+      if (e.target.closest("#logout-btn")) {
+        logoutUser();
         return;
       }
       if (e.target.id === "save-pet-weight") {
@@ -7090,7 +7158,6 @@
         toast("항목을 삭제했습니다.");
       }
       if (e.target.id === "cancel-modal") {
-        if (state.pinResolve) state.pinResolve(false);
         closeModal();
       }
       if (e.target.id === "delete-event" || e.target.id === "delete-event-all") {
@@ -7106,8 +7173,7 @@
       }
       const delStamp = e.target.closest("[data-del-stamp]");
       if (delStamp) {
-        const ok = await askPin("삭제 확인");
-        if (!ok) return;
+        if (!canManageAllowance()) return toast("용돈 도장은 아빠·엄마만 취소할 수 있어요.");
         state.stamps = state.stamps.filter((s) => s.id !== delStamp.dataset.delStamp);
         save();
         render();
@@ -7115,9 +7181,9 @@
       }
       const delPost = e.target.closest("[data-del-post]");
       if (delPost) {
-        const ok = await askPin("삭제 확인");
-        if (!ok) return;
         const removed = state.posts.find((p) => p.id === delPost.dataset.delPost);
+        if (!removed) return;
+        if (!canDeletePost(removed)) return toast("본인이 쓴 글만 삭제할 수 있어요.");
         state.posts = state.posts.filter((p) => p.id !== delPost.dataset.delPost);
         save();
         render();
@@ -7127,10 +7193,11 @@
       }
       const delComment = e.target.closest("[data-del-comment]");
       if (delComment) {
-        const ok = await askPin("삭제 확인");
-        if (!ok) return;
         const post = state.posts.find((p) => p.id === delComment.dataset.postId);
         if (post) {
+          const target = (post.comments || []).find((c) => c.id === delComment.dataset.delComment);
+          if (!target) return;
+          if (!canDeleteComment(target)) return toast("본인이 쓴 댓글만 삭제할 수 있어요.");
           post.comments = (post.comments || []).filter((c) => c.id !== delComment.dataset.delComment);
           save();
           render();
@@ -7167,62 +7234,34 @@
 
       const quick = e.target.closest("[data-quick-stamp]");
       if (quick) stampForm(quick.dataset.quickStamp, quick.dataset.cat);
-
-      const pinBtn = e.target.closest("[data-pin]");
-      if (pinBtn) {
-        applyPinKey(pinBtn.dataset.pin);
-        const input = $("#pin-input");
-        if (input) input.focus();
-      }
     });
 
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape" && $("#photo-viewer") && !$("#photo-viewer").hidden) {
         e.preventDefault();
         closeTalkPhoto();
-        return;
-      }
-      if (!state.pinResolve) return;
-      if (e.target && (e.target.tagName === "TEXTAREA" || (e.target.tagName === "INPUT" && e.target.id !== "pin-input"))) {
-        return;
-      }
-      if (e.key === "Escape") {
-        e.preventDefault();
-        const resolve = state.pinResolve;
-        closeModal();
-        if (resolve) resolve(false);
-        return;
-      }
-      if (e.key === "Enter") {
-        e.preventDefault();
-        applyPinKey("OK");
-        return;
-      }
-      if (e.key === "Backspace") {
-        // pin-input handles its own backspace via input event; avoid double-delete
-        if (e.target && e.target.id === "pin-input") return;
-        e.preventDefault();
-        applyPinKey("Backspace");
-        return;
-      }
-      if (/^\d$/.test(e.key)) {
-        if (e.target && e.target.id === "pin-input") return;
-        e.preventDefault();
-        applyPinKey(e.key);
       }
     });
 
     document.body.addEventListener("input", (e) => {
-      if (e.target.id !== "pin-input" || !state.pinResolve) return;
-      state.pinBuffer = String(e.target.value || "").replace(/\D/g, "").slice(0, 8);
-      e.target.value = state.pinBuffer;
-      updatePinDots();
+      if (e.target.closest("#login-form")) {
+        const err = $("#login-error");
+        if (err && !err.hidden) {
+          err.textContent = "";
+          err.hidden = true;
+        }
+      }
     });
     document.body.addEventListener("change", (e) => {
       const box = e.target.closest("[data-toggle-todo]");
       if (!box) return;
       const ev = state.events.find((x) => x.id === box.dataset.toggleTodo);
       if (!ev) return;
+      const occ = getOccurrence(ev, parseYmd(box.dataset.date));
+      if (!canToggleTodo(occ.memberId)) {
+        box.checked = !box.checked;
+        return toast("본인 할 일만 완료 체크할 수 있어요.");
+      }
       ev.doneDates = ev.doneDates || {};
       if (box.checked) ev.doneDates[box.dataset.date] = ymd(new Date());
       else delete ev.doneDates[box.dataset.date];
@@ -7234,7 +7273,6 @@
 
     $("#modal-backdrop").addEventListener("click", (e) => {
       if (e.target === $("#modal-backdrop")) {
-        if (state.pinResolve) state.pinResolve(false);
         closeModal();
       }
     });
@@ -7318,8 +7356,12 @@
     document.addEventListener("submit", async (e) => {
       const formId = e.target && e.target.id;
       const isComment = e.target && e.target.classList && e.target.classList.contains("comment-form");
-      if (!["event-form", "stamp-form", "pin-form", "rates-form", "post-form", "pet-weight-form", "intro-settings-form", "type-setup-form"].includes(formId) && !isComment) return;
+      if (!["login-form", "event-form", "stamp-form", "rates-form", "post-form", "pet-weight-form", "intro-settings-form", "type-setup-form"].includes(formId) && !isComment) return;
       e.preventDefault();
+      if (formId === "login-form") {
+        loginFromForm(e.target);
+        return;
+      }
       if (formId === "event-form") {
         saveEventFromForm(e.target);
       }
@@ -7337,17 +7379,6 @@
       }
       if (isComment) {
         saveCommentFromForm(e.target);
-      }
-      if (e.target.id === "pin-form") {
-        e.preventDefault();
-        const fd = new FormData(e.target);
-        if (fd.get("current") !== state.pin) return toast("현재 비밀번호가 다릅니다.");
-        if (!/^\d{4,8}$/.test(fd.get("next"))) return toast("새 비밀번호는 숫자 4~8자리여야 합니다.");
-        if (fd.get("next") !== fd.get("confirm")) return toast("새 비밀번호가 서로 다릅니다.");
-        state.pin = fd.get("next");
-        save();
-        e.target.reset();
-        toast("비밀번호를 바꿨습니다.");
       }
       if (e.target.id === "rates-form") {
         saveCategoriesFromForm(e.target);
@@ -7400,6 +7431,7 @@
     };
   }
 
+  syncDefaultGamePlayers();
   hydrateLocalRanks();
   warmWeatherCache();
   warmSchoolLunchCache();

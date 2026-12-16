@@ -982,6 +982,14 @@ button.primary {
   cursor: default;
   pointer-events: none;
 }
+.stamp-btn.is-readonly {
+  cursor: default;
+  pointer-events: none;
+}
+.item-row input[type="checkbox"]:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
 .todo-rate-box {
   padding: 12px;
   border: 1px dashed var(--line);
@@ -1138,9 +1146,26 @@ button.primary {
 .talk-gemini-pending { margin: 0; }
 .comment-form {
   display: grid;
-  grid-template-columns: minmax(110px, 140px) 1fr auto;
+  grid-template-columns: auto 1fr auto;
   gap: 8px;
   align-items: center;
+}
+.comment-author-tag,
+.post-author-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 999px;
+  background: var(--cream);
+  border: 1px solid var(--line);
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.post-author-pill {
+  width: fit-content;
 }
 .comment-form select,
 .comment-form input {
@@ -2246,7 +2271,7 @@ input[type="radio"] {
   .panel-actions {
     width: 100%;
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
     gap: 6px;
   }
   .panel-actions button {

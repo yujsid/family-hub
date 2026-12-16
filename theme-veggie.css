@@ -116,7 +116,7 @@ button.primary {
   gap: 6px;
 }
 
-/* ---------- Splash ---------- */
+/* ---------- Splash / Login ---------- */
 .splash {
   position: fixed;
   inset: 0;
@@ -125,9 +125,11 @@ button.primary {
   flex-direction: column;
   align-items: center;
   justify-content: space-between;
-  padding: calc(64px + var(--status-bar-top, env(safe-area-inset-top, 0px))) 24px calc(44px + env(safe-area-inset-bottom));
+  gap: 20px;
+  padding: calc(44px + var(--status-bar-top, env(safe-area-inset-top, 0px))) 20px calc(28px + env(safe-area-inset-bottom));
   text-align: center;
   background: #bfe0f4 url("img/splash-family.jpg") center 78% / cover no-repeat;
+  overflow-y: auto;
   transition: opacity 0.45s ease, transform 0.45s ease;
 }
 .started .splash { display: none; }
@@ -140,7 +142,7 @@ button.primary {
 .splash .splash-leaf { width: 54px; height: 54px; }
 .splash-title {
   margin: 6px 0 12px;
-  font-size: clamp(42px, 11vw, 64px);
+  font-size: clamp(40px, 10.5vw, 60px);
   line-height: 1.1;
   white-space: nowrap;
   text-shadow: 0 2px 0 #fff, 0 0 22px rgba(255, 255, 255, 0.85);
@@ -153,45 +155,80 @@ button.primary {
   color: #2f3d2a;
   text-shadow: 0 1px 10px rgba(255, 255, 255, 0.95);
 }
-.splash-actions {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 12px;
+.splash-login-card {
+  width: min(340px, 100%);
+  display: grid;
+  gap: 10px;
+  padding: 18px 18px 16px;
+  border-radius: 24px;
+  border: 2px solid rgba(93, 146, 56, 0.28);
+  background: rgba(255, 253, 248, 0.94);
+  box-shadow: 0 14px 32px rgba(36, 58, 28, 0.22);
+  text-align: left;
+  backdrop-filter: blur(8px);
 }
-.splash-start {
-  padding: 14px 46px;
-  border: 2px solid var(--leaf);
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.94);
-  color: var(--leaf);
-  font-family: "Jua", "Nunito", sans-serif;
-  font-size: 20px;
-  box-shadow: 0 10px 24px rgba(40, 70, 30, 0.25);
-  animation: splashPulse 2.4s ease-in-out infinite;
-}
-.splash-admin-link {
-  padding: 4px 8px;
-  border: 0;
-  border-radius: 0;
-  background: none;
-  box-shadow: none;
+.login-field {
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+  font-weight: 800;
   color: #2f3d2a;
+}
+.login-field input {
+  width: 100%;
+  margin: 0;
+  padding: 10px 12px;
+  border: 2px solid var(--line);
+  border-radius: 14px;
+  background: #fff;
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 700;
+}
+.login-field input:focus {
+  outline: none;
+  border-color: var(--leaf);
+}
+.login-auto {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
   font-size: 13px;
   font-weight: 700;
-  text-decoration: underline;
-  text-underline-offset: 3px;
-  text-shadow: 0 1px 8px rgba(255, 255, 255, 0.95);
-  opacity: 0.9;
+  color: #3f4d39;
   cursor: pointer;
 }
-.splash-admin-link:hover,
-.splash-admin-link:active {
-  opacity: 1;
+.login-auto input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--leaf);
 }
-@keyframes splashPulse {
-  0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-3px); }
+.login-error {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: #fff0ee;
+  border: 1px solid #f2c0b9;
+  color: #b42318;
+  font-size: 13px;
+  font-weight: 700;
+  text-align: center;
+}
+.splash-start {
+  padding: 12px 24px;
+  border: 2px solid var(--leaf);
+  border-radius: 999px;
+  background: var(--leaf);
+  color: #fff;
+  font-family: "Jua", "Nunito", sans-serif;
+  font-size: 19px;
+  box-shadow: 0 8px 18px rgba(40, 70, 30, 0.22);
+}
+.login-submit {
+  width: 100%;
+  margin-top: 4px;
 }
 
 /* ---------- Drawer ---------- */
@@ -228,7 +265,49 @@ button.primary {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 18px;
+  margin-bottom: 14px;
+}
+.drawer-user {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  margin-bottom: 14px;
+  border-radius: 16px;
+  background: var(--leaf-soft);
+  border: 1px solid color-mix(in srgb, var(--leaf) 22%, var(--line));
+}
+.drawer-user:empty {
+  display: none;
+}
+.drawer-user-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--ink);
+}
+.drawer-user-role {
+  font-size: 11px;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #fff;
+  color: var(--leaf);
+  white-space: nowrap;
+}
+.drawer-logout-btn {
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: #fff;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 800;
+  white-space: nowrap;
 }
 .brand-logo {
   display: flex;
